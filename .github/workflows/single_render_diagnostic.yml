@@ -1,0 +1,60 @@
+name: Single Failed Lesson Render Diagnostic
+run-name: "Year 6 lesson 1, original voice, no social upload"
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/single_render_diagnostic.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    if: github.repository == 'marijelad/QuestNest-Manim-Renderer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      QN_SOURCE: real-life-courses/Year_06.zip
+      QN_LESSON: '1'
+      QN_RESOLUTION: '1280,720'
+      QN_FPS: '30'
+      QN_WORKERS: '1'
+      QN_SHARDS: '1'
+      QN_INDEX: '0'
+      QN_NARRATION: original
+      QN_DESTINATION: artifact
+      QN_FORCE: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation fonts-noto-core
+          python -m pip install -r requirements.txt
+      - name: Render only the failed catalog lesson
+        run: python workflow_entry.py
+      - name: Check render output and original narration
+        if: always() && !cancelled() && hashFiles('out-shard/report.json') != ''
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("out-shard/report.json").read_text())
+          print("RENDER_COUNTS",json.dumps(r.get("counts",{})))
+          good=[x for x in r.get("results",[]) if x.get("status") in ("cached","rendered") and x.get("audio_streams",0)>0 and x.get("narration")=="original"]
+          print("VALID_ORIGINAL_VOICE_MP4",len(good))
+          raise SystemExit(0 if len(good)==1 else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('out-shard/report.json') != ''
+        with:
+          name: Year6-lesson1-render-diagnostic
+          path: out-shard/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
