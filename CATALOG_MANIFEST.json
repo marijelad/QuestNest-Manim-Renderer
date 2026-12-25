@@ -1,6 +1,6 @@
 {
   "series": "Real-Life Mathematics",
-  "edition": "Notebook v7.0",
+  "edition": "Notebook v7.1",
   "count": 525,
   "examples_per_lesson": 12,
   "examples_total": 6300,
@@ -18,8 +18,8 @@
       "source": "real-life-courses/Year_07.zip",
       "lessons": 75,
       "examples": 900,
-      "sha256": "3f9baa3b109b33af48b8bdf9db0b8b510418b8cbd5e03cddf787abc7fba77a27",
-      "bytes": 3019130
+      "sha256": "00dd46763e6d14ee29eb94a72cb86290dffb821cf220db941971c020cb564981",
+      "bytes": 3019132
     },
     {
       "year": 8,
@@ -42,7 +42,7 @@
       "source": "real-life-courses/Year_10.zip",
       "lessons": 75,
       "examples": 900,
-      "sha256": "2afa73e7229c3c2ad0300c9abb2353d6e0ebe0c8a8612e69f81718875fe90989",
+      "sha256": "da91b526f3aaf5ad0a2cff2e576fade47c704806bac1f089fd2403920d988fd6",
       "bytes": 2991930
     },
     {
@@ -58,8 +58,8 @@
       "source": "real-life-courses/Year_12.zip",
       "lessons": 75,
       "examples": 900,
-      "sha256": "83bb25cf44c5106738c255afd1b0a236394696522c0decad32f3d5648335d0fb",
-      "bytes": 2989178
+      "sha256": "08eb64371c1d85858fd554ef580a609e144b3948b73a30cb355875f95a1c09f0",
+      "bytes": 2989188
     }
   ]
 }
