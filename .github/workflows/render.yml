@@ -51,6 +51,10 @@ on:
         type: choice
         default: 'artifact'
         options: ['artifact', 'drive', 'both', 'descriptions']
+      social_options:
+        description: "Opciona JSON konfiguracija za objavljivanje; prazno = ništa se ne šalje"
+        type: string
+        default: ''
       force:
         description: 'Zanemari checkpoint i renderuj ponovo'
         type: boolean
@@ -267,3 +271,54 @@ jobs:
               print('Copy descriptions in the QuestNest web panel or download social_metadata.html from Artifacts.',file=f)
           sys.exit(1 if s['failed'] or (mode in ('drive','both') and d.get('status')!='success') else 0)
           PY
+
+  social:
+    # Only when the owner explicitly chooses the publishing option.
+    needs: [plan, render]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.render.result == 'success' && inputs.social_options != '' && inputs.destination != 'descriptions' && inputs.narration != 'quick'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      # Never execute code or import modules from the uploaded branch/artifacts.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: questnest-shard-*
+          path: artifacts
+          merge-multiple: false
+      - name: Merge verified videos, no extra ZIP
+        env:
+          QN_SHARDS: ${{ needs.plan.outputs.shards }}
+        run: python3 merge.py --shards "$QN_SHARDS" --allow-partial --no-zip
+      - name: Install social API client dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/questnest-social-venv"
+          "$RUNNER_TEMP/questnest-social-venv/bin/python" -m pip install -r requirements-social.txt
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Upload selected full videos
+        env:
+          QN_SOCIAL_OPTIONS: ${{ inputs.social_options }}
+          QN_SOCIAL_GH_TOKEN: ${{ github.token }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          PINTEREST_ACCESS_TOKEN: ${{ secrets.PINTEREST_ACCESS_TOKEN }}
+          PINTEREST_BOARD_ID: ${{ secrets.PINTEREST_BOARD_ID }}
+        run: '"$RUNNER_TEMP/questnest-social-venv/bin/python" social_publish.py'
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('social-dist/social_delivery.json') != ''
+        with:
+          name: QuestNest-Social-Report
+          path: social-dist/social_delivery.json
+          retention-days: 7
+          if-no-files-found: error

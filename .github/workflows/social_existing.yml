@@ -1,0 +1,86 @@
+name: QuestNest Social Publish Existing
+run-name: "QuestNest Social | run ${{ inputs.source_run_id }}"
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Existing completed QuestNest render run ID"
+        type: string
+        required: true
+      social_options:
+        description: "Confirmed JSON selection from QuestNest web panel"
+        type: string
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  social:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      QN_SOURCE_RUN: ${{ inputs.source_run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Validate completed source render
+        run: |
+          [[ "$QN_SOURCE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QN_SOURCE_RUN" --jq '.path,.status' > "$RUNNER_TEMP/source-run.txt"
+          grep -Ex '\.github/workflows/render\.yml(@.*)?' "$RUNNER_TEMP/source-run.txt"
+          grep -Fx 'completed' "$RUNNER_TEMP/source-run.txt"
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: QuestNest-MP4
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: existing-final
+      - uses: actions/download-artifact@v4
+        if: hashFiles('existing-final/report.json') == ''
+        continue-on-error: true
+        with:
+          name: QuestNest-MP4-Fallback
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: existing-fallback
+      - uses: actions/download-artifact@v4
+        if: hashFiles('existing-final/report.json','existing-fallback/report.json') == ''
+        continue-on-error: true
+        with:
+          pattern: questnest-shard-*
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: existing-shards
+      - name: Verify existing artifacts without executing them
+        run: python3 prepare_existing.py
+      - name: Install social API client dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/questnest-social-venv"
+          "$RUNNER_TEMP/questnest-social-venv/bin/python" -m pip install -r requirements-social.txt
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Upload selected full videos
+        env:
+          QN_SOCIAL_OPTIONS: ${{ inputs.social_options }}
+          QN_SOCIAL_GH_TOKEN: ${{ github.token }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          PINTEREST_ACCESS_TOKEN: ${{ secrets.PINTEREST_ACCESS_TOKEN }}
+          PINTEREST_BOARD_ID: ${{ secrets.PINTEREST_BOARD_ID }}
+        run: '"$RUNNER_TEMP/questnest-social-venv/bin/python" social_publish.py'
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('social-dist/social_delivery.json') != ''
+        with:
+          name: QuestNest-Social-Report
+          path: social-dist/social_delivery.json
+          retention-days: 7
+          if-no-files-found: error
