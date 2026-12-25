@@ -1,0 +1,95 @@
+name: Publish Approved Existing MP4 to Facebook
+run-name: "Facebook | existing MP4 test"
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'manual_facebook_request.json'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: questnest-manual-facebook-upload
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'marijelad/QuestNest-Manim-Renderer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retrieve approved MP4 from Git object
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          blob="$(python3 -c 'import json,re; c=json.load(open("manual_facebook_request.json")); assert c.get("confirmed") is True and re.fullmatch("[a-f0-9]{40}", c["blob_sha"]); print(c["blob_sha"])')"
+          mkdir -p merged/videos
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$blob" --jq .content | base64 -d > merged/videos/approved.mp4
+          python3 - <<'PY'
+          import hashlib,json,subprocess
+          from pathlib import Path
+          config=json.loads(Path("manual_facebook_request.json").read_text())
+          p=Path("merged/videos/approved.mp4")
+          assert p.stat().st_size==config["bytes"]==1723008
+          sha=hashlib.sha256(p.read_bytes()).hexdigest()
+          assert sha==config["sha256"]=="e99c84cf97d9a3c8233a21882d3ed86936f89a2551430c8ce9d5b14f42dd18a7"
+          print("Approved MP4 byte count and checksum verified.")
+          PY
+      - name: Install isolated publishing client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qn-fb"
+          "$RUNNER_TEMP/qn-fb/bin/python" -m pip install 'requests>=2.32,<3' 'requests-toolbelt>=1,<2'
+          command -v ffprobe >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Validate MP4 and prepare approved description
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          c=json.loads(Path("manual_facebook_request.json").read_text())
+          data=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration:stream=codec_type","-of","json","merged/videos/approved.mp4"],text=True))
+          assert 0 < float(data["format"]["duration"]) < 86400
+          assert any(s["codec_type"]=="video" for s in data["streams"])
+          assert any(s["codec_type"]=="audio" for s in data["streams"])
+          row={"status":"rendered","file":"videos/approved.mp4","sha256":c["sha256"],"narration":"provided","audio_streams":1,"social":{"title":c["title"],"description":c["description"],"caption":c["description"]}}
+          Path("merged/report.json").write_text(json.dumps({"counts":{"rendered":1,"failed":0},"results":[row]}))
+          print("MP4 validated; no render performed.")
+          PY
+      - name: Check Page identity then publish exactly one video
+        env:
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          QN_SOCIAL_GH_TOKEN: ${{ github.token }}
+          QN_SOCIAL_OPTIONS: '{"confirm":true,"platforms":["facebook"],"limit":1,"start":1}'
+        run: |
+          "$RUNNER_TEMP/qn-fb/bin/python" - <<'PY'
+          import os
+          import social_publish as s
+          try:
+              token,page=s.required(os.environ,"META_PAGE_ACCESS_TOKEN","FACEBOOK_PAGE_ID")
+              s.ident(page)
+              me=s.http("GET",f"https://graph.facebook.com/{s.META_VERSION}/me",token,params={"fields":"id"})
+              if str(me.get("id"))!=page:
+                  raise s.SafeError("Page identity mismatch")
+          except Exception as e:
+              print("Page preflight failed:",str(e) if isinstance(e,s.SafeError) else type(e).__name__)
+              raise SystemExit(1)
+          print("Page identity verified.")
+          PY
+          "$RUNNER_TEMP/qn-fb/bin/python" social_publish.py
+          python3 - <<'PY'
+          import json
+          r=json.load(open("social-dist/social_delivery.json"))
+          rows=r.get("results",[])
+          assert len(rows)==1 and rows[0].get("platform")=="facebook" and rows[0].get("status")=="accepted" and rows[0].get("sha256")=="e99c84cf97d9a3c8233a21882d3ed86936f89a2551430c8ce9d5b14f42dd18a7", "No verified Facebook acceptance; do not retry automatically"
+          print("RESULT: FACEBOOK_UPLOAD_ACCEPTED")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('social-dist/social_delivery.json') != ''
+        with:
+          name: QuestNest-Existing-MP4-Facebook-Report
+          path: social-dist/social_delivery.json
+          retention-days: 1
+          if-no-files-found: error
