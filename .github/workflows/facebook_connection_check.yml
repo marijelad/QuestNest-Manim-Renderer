@@ -92,3 +92,5 @@ jobs:
           PY
 
 # Repeat read-only connection check after owner updated the Page token, 2026-12-25 17:18 CET.
+
+# Repeat read-only check after owner updated Page ID and token, 2026-12-25 17:34 CET.
