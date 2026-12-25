@@ -1,0 +1,147 @@
+name: Notebook v7.1 Video ZIP Batch
+run-name: "Notebook v7.1 render-only | ${{ github.sha }}"
+on:
+  push:
+    branches: [main]
+    paths: ['NOTEBOOK_RENDER_BATCH.json']
+permissions:
+  contents: read
+concurrency:
+  group: notebook-render-batch
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      batch: ${{ steps.plan.outputs.batch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          python - <<'PY'
+          import json, os
+          d=json.load(open('NOTEBOOK_RENDER_BATCH.json'))
+          y=d['year']; lessons=d['lessons']
+          assert d['edition']=='v7.1' and type(y)==int and 6<=y<=12
+          assert 1<=len(lessons)<=5 and len(set(lessons))==len(lessons)
+          assert all(type(n)==int and 1<=n<=75 for n in lessons)
+          expected=f"Y{y:02d}-"+'-'.join(f'{n:03d}' for n in lessons)
+          assert d['batch']==expected
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+            print('matrix='+json.dumps([{'year':y,'lesson':n} for n in lessons]),file=f)
+            print('batch='+expected,file=f)
+          PY
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      YEAR: ${{ matrix.year }}
+      LESSON: ${{ matrix.lesson }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Manim and original voice dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation fonts-noto-core
+          python -m pip install -r requirements.txt
+      - name: Render landscape and phone layouts with same cached narration
+        run: |
+          set -euo pipefail
+          source=$(printf 'input/real-life-courses/Year_%02d.zip' "$YEAR")
+          export GCSE_VOICE_CACHE="$RUNNER_TEMP/notebook-voice"
+          python render.py "$source" --lesson "$LESSON" --resolution 1280,720 --fps 30 --narration original --output lesson/Landscape --cache "$RUNNER_TEMP/notebook-cache" --workers 1 --retries 0 --timeout 2400 --no-zip
+          python render.py "$source" --lesson "$LESSON" --resolution 720,1280 --fps 30 --narration original --output lesson/Mobile --cache "$RUNNER_TEMP/notebook-cache" --workers 1 --retries 0 --timeout 2400 --no-zip
+      - name: Verify both original narrated MP4s
+        if: always() && !cancelled()
+        run: |
+          python - <<'PY'
+          import hashlib,json, pathlib
+          valid=[]
+          for layout,wh in [('Landscape',(1280,720)),('Mobile',(720,1280))]:
+              root=pathlib.Path('lesson')/layout
+              p=root/'report.json'
+              if not p.exists(): continue
+              r=json.loads(p.read_text())
+              for row in r['results']:
+                  if row['status'] not in ('rendered','cached'): continue
+                  v=root/row['file']
+                  if row.get('narration')!='original' or row.get('audio_streams',0)<1 or row.get('duration_seconds',0)<=60 or (row['width'],row['height'])!=wh: continue
+                  if not v.exists() or hashlib.sha256(v.read_bytes()).hexdigest()!=row['sha256']: continue
+                  valid.append(layout)
+          print('VALID_ORIGINAL_LAYOUTS', valid)
+          assert valid==['Landscape','Mobile']
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('lesson/**/report.json') != ''
+        with:
+          name: lesson-${{ matrix.year }}-${{ matrix.lesson }}
+          path: lesson/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  package:
+    needs: [plan, render]
+    if: always() && !cancelled() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: lesson-*
+          path: parts
+      - name: Assemble only validated MP4s and descriptions
+        run: |
+          python - <<'PY'
+          import json,hashlib, pathlib, shutil
+          d=json.load(open('NOTEBOOK_RENDER_BATCH.json'))
+          dest=pathlib.Path('complete');dest.mkdir(exist_ok=True)
+          verified=[];missing=[]
+          for n in d['lessons']:
+              for layout,wh in [('Landscape',(1280,720)),('Mobile',(720,1280))]:
+                  root=pathlib.Path('parts')/f"lesson-{d['year']}-{n}"/layout
+                  try:
+                      r=json.loads((root/'report.json').read_text())
+                      row=next(x for x in r['results'] if x['status'] in ('rendered','cached'))
+                      v=root/row['file']
+                      assert row['narration']=='original' and row.get('audio_streams',0)>0 and row['duration_seconds']>60 and (row['width'],row['height'])==wh
+                      assert v.is_file() and hashlib.sha256(v.read_bytes()).hexdigest()==row['sha256']
+                      out=dest/layout/v.name;out.parent.mkdir(exist_ok=True)
+                      shutil.copy2(v,out)
+                      verified.append({**row,'file':str(out.relative_to(dest)),'layout':layout,'lesson_number':n})
+                  except (OSError,KeyError,ValueError,StopIteration,AssertionError) as exc:
+                      missing.append({'lesson_number':n,'layout':layout,'reason':type(exc).__name__})
+          summary={'edition':d['edition'],'batch':d['batch'],'year':d['year'],'expected':len(d['lessons'])*2,'verified':verified,'missing':missing}
+          (dest/'manifest_and_descriptions.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+          print('VERIFIED_MP4_COUNT',len(verified),'EXPECTED',summary['expected'])
+          print('MISSING',json.dumps(missing))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Notebook-v7.1-${{ needs.plan.outputs.batch }}
+          path: complete/
+          retention-days: 7
+          compression-level: 0
+      - name: Mark incomplete batches honestly
+        run: |
+          python -c "import json; r=json.load(open('complete/manifest_and_descriptions.json')); assert not r['missing']"
