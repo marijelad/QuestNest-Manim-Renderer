@@ -90,3 +90,5 @@ jobs:
           print('RESULT: PAGE_CONNECTION_READ_OK')
           print('Note: no video was sent; publishing permission still requires the real upload test.')
           PY
+
+# Repeat read-only connection check after owner updated the Page token, 2026-12-25 17:18 CET.
