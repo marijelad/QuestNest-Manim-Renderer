@@ -9,10 +9,10 @@ on:
         type: string
         default: ''
       source:
-        description: 'Putanja unutar input/ (prazno = sve)'
+        description: 'Putanja unutar input/ (npr. real-life-courses/Year_06.zip; podrazumevano example.py)'
         required: false
         type: string
-        default: ''
+        default: 'example.py'
       resolution:
         description: 'WIDTH,HEIGHT'
         type: choice
@@ -100,7 +100,7 @@ jobs:
       matrix:
         index: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
-      QN_SOURCE: ${{ inputs.source || '' }}
+      QN_SOURCE: ${{ inputs.source || 'example.py' }}
       QN_RESOLUTION: ${{ inputs.resolution || '1920,1080' }}
       QN_FPS: ${{ inputs.fps || '30' }}
       QN_WORKERS: ${{ inputs.workers || '2' }}

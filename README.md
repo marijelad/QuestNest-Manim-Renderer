@@ -10,3 +10,7 @@ Za tehnički pregled rezultata vidi TEST_REPORT.md i TEST_REPORT_V21.md. Automat
 Opcioni [Social Publisher — uputstvo](SOCIAL_SETUP_SR.md): YouTube, Facebook Page, Instagram Professional i Pinterest uz sopstvene OAuth dozvole. TikTok/X su ručne opcije.
 
 Nova nebrendirana serija i responsive formati: [Real-Life setup](REAL_LIFE_SETUP_SR.md).
+
+## Ugrađena kolekcija v6.0
+
+525 novih Real-Life Mathematics lekcija (75 po godini, Year 6–12) je u input/real-life-courses/Year_06.zip do Year_12.zip. [Web panel](https://marijelad.github.io/QuestNest-Render-Studio/) ima katalog i izbor lekcije, bez lokalnog uploada. [Manifest](CATALOG_MANIFEST.json) sadrži SHA-256 arhiva. Prvi test: Year 6, lekcija 21, Original naracija; Isporuka GitHub ZIP; izaberi Facebook samo ako želiš javnu objavu. Prazan source sada bira konkretan example.py da se svih 525 ne bi slučajno započelo.

@@ -1,0 +1,55 @@
+{
+  "series": "Real-Life Mathematics",
+  "count": 525,
+  "years": [
+    {
+      "year": 6,
+      "source": "real-life-courses/Year_06.zip",
+      "lessons": 75,
+      "sha256": "1522258e39233bbeb86a9b8ff8f4d9a043cee1df82e8b1544ddc84cce97cd921",
+      "bytes": 2645516
+    },
+    {
+      "year": 7,
+      "source": "real-life-courses/Year_07.zip",
+      "lessons": 75,
+      "sha256": "821cb104329c955db5e263195174ca8f8dfbbcb8c66ecd0e015a7711d556c6ee",
+      "bytes": 2618587
+    },
+    {
+      "year": 8,
+      "source": "real-life-courses/Year_08.zip",
+      "lessons": 75,
+      "sha256": "6ed9f2f689ada5e078da6e9db5214aa665a60c11209f3259888b92ef9216c62a",
+      "bytes": 2631262
+    },
+    {
+      "year": 9,
+      "source": "real-life-courses/Year_09.zip",
+      "lessons": 75,
+      "sha256": "1015ca4d0e8aa490b7f0e9b6f3c7b21ac2414bb1573282b65f78471a86b8c65a",
+      "bytes": 2593553
+    },
+    {
+      "year": 10,
+      "source": "real-life-courses/Year_10.zip",
+      "lessons": 75,
+      "sha256": "76f238f1dc7ea13748ec7301c0ca33698bfd6400dcf5246bbede8aefc9ea1bb7",
+      "bytes": 2584235
+    },
+    {
+      "year": 11,
+      "source": "real-life-courses/Year_11.zip",
+      "lessons": 75,
+      "sha256": "607fa06a8a654cc68895d3edcb99580dedde06f02a0adb2e5270584cbe909cda",
+      "bytes": 2582747
+    },
+    {
+      "year": 12,
+      "source": "real-life-courses/Year_12.zip",
+      "lessons": 75,
+      "sha256": "be532e019b13d442cbb9abe83e05024cad0cad17fa37efcf7315e0c624516504",
+      "bytes": 2562245
+    }
+  ]
+}
