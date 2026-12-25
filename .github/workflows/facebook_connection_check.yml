@@ -1,0 +1,92 @@
+name: Facebook Connection Check
+run-name: "Read-only Facebook connection diagnostic"
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/facebook_connection_check.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'marijelad/QuestNest-Manim-Renderer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check configured secrets and read-only Page access
+        env:
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.request
+
+          token = os.environ.get('META_PAGE_ACCESS_TOKEN', '').strip()
+          page = os.environ.get('FACEBOOK_PAGE_ID', '').strip()
+          print('Page token configured:', bool(token))
+          print('Page ID configured:', bool(page))
+          if not token or not page:
+              sys.exit('RESULT: MISSING_REQUIRED_SECRET')
+          if not re.fullmatch(r'[0-9]{1,40}', page):
+              sys.exit('RESULT: INVALID_PAGE_ID_FORMAT')
+
+          # Never log URLs, token values, identity fields, or provider response bodies.
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+
+          def numeric(value):
+              return value if type(value) is int else None
+
+          def get(path):
+              req = urllib.request.Request(
+                  'https://graph.facebook.com/v27.0/' + path,
+                  headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'},
+                  method='GET')
+              try:
+                  with opener.open(req, timeout=35) as response:
+                      data = json.load(response)
+                      if isinstance(data, dict) and not data.get('error'):
+                          return data, None
+                      error = data.get('error', {}) if isinstance(data, dict) else {}
+                      return None, {'http': response.status, 'code': numeric(error.get('code')), 'subcode': numeric(error.get('error_subcode'))}
+              except urllib.error.HTTPError as exc:
+                  try:
+                      error = json.loads(exc.read(65536)).get('error', {})
+                      return None, {'http': exc.code, 'code': numeric(error.get('code')), 'subcode': numeric(error.get('error_subcode'))}
+                  except Exception:
+                      return None, {'http': exc.code}
+              except Exception:
+                  return None, {'network_or_response_error': True}
+
+          ident, err = get('me?fields=id')
+          if err:
+              print('Identity request failed:', json.dumps(err))
+              sys.exit('RESULT: TOKEN_OR_GRAPH_API_ERROR')
+          if str(ident.get('id', '')) != page:
+              sys.exit('RESULT: TOKEN_DOES_NOT_MATCH_PAGE_ID')
+          print('Page identity matches configured ID: true')
+
+          videos, err = get(page + '/videos?fields=id&limit=1')
+          if err:
+              print('Video read permission check failed:', json.dumps(err))
+              sys.exit('RESULT: PAGE_VIDEO_READ_FAILED')
+          if not isinstance(videos.get('data'), list):
+              sys.exit('RESULT: UNEXPECTED_VIDEO_READ_RESPONSE')
+          print('Page video edge accessible: true')
+
+          # The permissions endpoint can be unavailable for Page tokens.
+          # If available, report only the named relevant grants, never the response.
+          perms, err = get('me/permissions?fields=permission,status')
+          if err or not isinstance(perms.get('data'), list):
+              print('Permission inspection: not available for this token')
+          else:
+              granted = {r.get('permission') for r in perms['data'] if isinstance(r, dict) and r.get('status') == 'granted'}
+              for key in ('pages_show_list', 'pages_read_engagement', 'pages_manage_posts'):
+                  print('Permission ' + key + ':', 'granted' if key in granted else 'not reported granted')
+          print('RESULT: PAGE_CONNECTION_READ_OK')
+          print('Note: no video was sent; publishing permission still requires the real upload test.')
+          PY
