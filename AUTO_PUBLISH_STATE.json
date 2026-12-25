@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "enabled": false,
+  "status": "awaiting_verified_facebook_test",
+  "accepted": [],
+  "pending": null,
+  "last_accepted_at": null,
+  "last_run_id": null
+}
