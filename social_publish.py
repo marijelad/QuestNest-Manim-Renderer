@@ -81,7 +81,17 @@ def http(method,url,token=None,**kwargs):
     try:
         res=requests.request(method,url,headers=headers,allow_redirects=False,timeout=kwargs.pop("timeout",(20,600)),**kwargs)
     except requests.RequestException as exc: raise SafeError("Network failure; check account before retry") from None
-    if not 200<=res.status_code<300:raise SafeError("Provider HTTP "+str(res.status_code))
+    if not 200<=res.status_code<300:
+        label="Provider HTTP "+str(res.status_code)
+        # Meta may return sensitive strings or identifiers; record numeric codes only.
+        if urlparse(url).hostname in ("graph.facebook.com","graph-video.facebook.com","rupload.facebook.com"):
+            try:
+                e=res.json().get("error",{})
+                for key in ("code","error_subcode"):
+                    value=e.get(key)
+                    if type(value) is int:label+="; "+key+"="+str(value)
+            except (ValueError,AttributeError):pass
+        raise SafeError(label)
     if not res.content:return {}
     try: d=res.json()
     except ValueError:raise SafeError("Invalid provider response") from None

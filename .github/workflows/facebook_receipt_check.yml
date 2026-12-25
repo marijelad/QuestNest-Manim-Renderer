@@ -1,0 +1,52 @@
+name: Facebook Existing Video Receipt Check
+run-name: "Read-only check for attempted Unit Rates video"
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/facebook_receipt_check.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'marijelad/QuestNest-Manim-Renderer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check if the attempted video appears on the Page
+        env:
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, urllib.error
+          token=os.environ.get('META_PAGE_ACCESS_TOKEN','').strip()
+          page=os.environ.get('FACEBOOK_PAGE_ID','').strip()
+          assert token and re.fullmatch(r'[0-9]{1,40}',page)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args):return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(path):
+              req=urllib.request.Request('https://graph.facebook.com/v27.0/'+path,headers={'Authorization':'Bearer '+token,'Accept':'application/json'})
+              try:
+                  with opener.open(req,timeout=30) as res:return json.load(res)
+              except urllib.error.HTTPError as exc:
+                  try:
+                      err=json.loads(exc.read(65536)).get('error',{})
+                      print('Read failed:',exc.code,'code',err.get('code') if type(err.get('code')) is int else None)
+                  except Exception:print('Read failed:',exc.code)
+              except Exception:print('Read unavailable')
+              return None
+          me=get('me?fields=id')
+          assert me and str(me.get('id'))==page
+          target='Unit Rates in Real Life | Year 6 Maths'
+          phrase='What happens in just one minute? Explore unit rates and constant ratios'
+          for kind,path in [('videos',page+'/videos?fields=title,description,created_time&limit=50'),('published_posts',page+'/published_posts?fields=message,created_time&limit=50')]:
+              result=get(path)
+              if not result or not isinstance(result.get('data'),list):
+                  print(kind+': unavailable')
+                  continue
+              found=any(target==r.get('title') or phrase in str(r.get('description','')) or phrase in str(r.get('message','')) for r in result['data'] if isinstance(r,dict))
+              print(kind+': read OK; matching current upload:',found)
+          print('No video content, Page ID, token, or post IDs logged.')
+          PY
