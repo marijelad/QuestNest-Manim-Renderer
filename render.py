@@ -255,6 +255,8 @@ def run_job(job, args, output, cache, scratch):
                            QN_SILENT_PREVIEW="0" if args.narration=="original" else "1",
                            QN_QUICK="1" if args.narration=="quick" else "0")
                 env.pop("QN_QA_DIR",None)
+                # Preserve generated original narration clips across compatible cloud reruns.
+                env.setdefault("GCSE_VOICE_CACHE",str((cache.parent/"voice-v7").resolve()))
             # No GitHub credentials are needed by user scripts.
             for key in list(env):
                 if key in {"GITHUB_TOKEN","GH_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN"}:

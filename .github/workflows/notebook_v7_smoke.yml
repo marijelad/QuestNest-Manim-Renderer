@@ -1,0 +1,63 @@
+name: Notebook v7 Original Voice Smoke Test
+run-name: "Notebook v7 | Year 6 extended lesson, original voice"
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/notebook_v7_smoke.yml'
+permissions:
+  contents: read
+jobs:
+  render:
+    if: github.repository == 'marijelad/QuestNest-Manim-Renderer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      QN_SOURCE: real-life-courses/Year_06.zip
+      QN_LESSON: '46'
+      QN_RESOLUTION: '854,480'
+      QN_FPS: '15'
+      QN_WORKERS: '1'
+      QN_SHARDS: '1'
+      QN_INDEX: '0'
+      QN_NARRATION: original
+      QN_DESTINATION: artifact
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Manim and audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation fonts-noto-core
+          python -m pip install -r requirements.txt
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Render one complete Notebook lesson with original voice
+        run: python workflow_entry.py
+      - name: Verify full MP4 with original voice
+        if: always() && !cancelled() && hashFiles('out-shard/report.json') != ''
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path("out-shard/report.json").read_text())
+          print("RENDER_COUNTS",json.dumps(r.get("counts",{})))
+          rows=[x for x in r.get("results",[]) if x.get("status") in ("rendered","cached") and x.get("audio_streams",0)>0 and x.get("narration")=="original"]
+          print("VALID_ORIGINAL_VOICE_MP4",len(rows))
+          for x in rows:
+              print("FULL_DURATION_SECONDS",x.get("duration_seconds"))
+          assert len(rows)==1 and rows[0].get("duration_seconds",0)>120
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('out-shard/report.json') != ''
+        with:
+          name: Notebook-v7-Original-Voice-Test
+          path: out-shard/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

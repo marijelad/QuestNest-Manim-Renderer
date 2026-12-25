@@ -92,6 +92,8 @@ def describe(path:Path,scene:str):
         if concept:desc.append(concept)
         if demo_q:desc.append("Worked real-life problem: "+demo_q)
         if checks[0]:desc.append("Try it yourself: "+checks[0])
+        if lesson.get("notebook_style")=="notebook-v7" and len(examples)==12:
+            desc.append("Practise twelve examples with guided worked solutions, prediction, independent practice and a final challenge in the illustrated notebook format.")
         desc.append("Follow the worked reasoning, pause to practise, and compare your answer.")
         tier_tags=["GCSEMaths"] if tier.startswith("GCSE") and "Extension" not in tier else (["PostGCSE","ALevelMaths"] if grade==12 else ["MathsPreparation"])
         h=["RealLifeMaths","MathsEducation","Year"+str(grade)+"Maths"]+tier_tags
