@@ -1,1 +1,164 @@
 
+name: QuestNest Render
+run-name: "QuestNest | ${{ inputs.title || inputs.source || 'Render' }}"
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        description: "Naziv zadatka"
+        required: false
+        type: string
+        default: ''
+      source:
+        description: 'Putanja unutar input/ (prazno = sve)'
+        required: false
+        type: string
+        default: ''
+      resolution:
+        description: 'WIDTH,HEIGHT'
+        type: choice
+        default: '1920,1080'
+        options: ['854,480', '1280,720', '1920,1080', '2560,1440', '3840,2160', '1080,1920']
+      fps:
+        description: 'Frames per second'
+        type: choice
+        default: '30'
+        options: ['15', '30', '60']
+      shards:
+        description: 'Broj GitHub runnera'
+        type: choice
+        default: '1'
+        options: ['1', '2', '4', '8']
+      workers:
+        description: 'Paralelni Manim procesi po runneru'
+        type: choice
+        default: '2'
+        options: ['1', '2', '4']
+      scene:
+        description: 'Opcioni naziv scene (prazno = automatski)'
+        type: string
+        default: ''
+      force:
+        description: 'Zanemari checkpoint i renderuj ponovo'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - id: plan
+        env:
+          QN_SHARDS: ${{ inputs.shards || '1' }}
+        run: |
+          python - <<'PY'
+          import json,os
+          n=int(os.environ['QN_SHARDS'])
+          assert n in (1,2,4,8)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('matrix='+json.dumps(list(range(n))),file=f)
+              print('shards='+str(n),file=f)
+          PY
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      QN_SOURCE: ${{ inputs.source || '' }}
+      QN_RESOLUTION: ${{ inputs.resolution || '1920,1080' }}
+      QN_FPS: ${{ inputs.fps || '30' }}
+      QN_WORKERS: ${{ inputs.workers || '2' }}
+      QN_SHARDS: ${{ needs.plan.outputs.shards }}
+      QN_INDEX: ${{ matrix.index }}
+      QN_SCENE: ${{ inputs.scene || '' }}
+      QN_FORCE: ${{ inputs.force || false }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation
+          python -m pip install -r requirements.txt
+          python -m manim --version
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Restore checkpoint
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: .questnest-cache
+          key: qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-
+      - name: Render assigned scenes
+        run: python workflow_entry.py
+      - name: Save checkpoint
+        if: always() && !cancelled()
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .questnest-cache
+          key: qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload shard
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: questnest-shard-${{ matrix.index }}
+          path: out-shard/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+  package:
+    needs: [plan, render]
+    if: always() && !cancelled() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: questnest-shard-*
+          path: artifacts
+          merge-multiple: false
+      - name: Merge and package
+        run: python3 merge.py --shards "${{ needs.plan.outputs.shards }}" --allow-partial
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuestNest-MP4
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: Summary and final status
+        if: always() && !cancelled()
+        run: |
+          python3 - <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          r=json.loads(Path('dist/report.json').read_text())
+          s=r['counts']
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('## QuestNest render results',file=f)
+              for k,v in s.items(): print(f'- {k}: {v}',file=f)
+              print('Download **QuestNest-MP4** from Artifacts.',file=f)
+          sys.exit(1 if s['failed'] else 0)
+          PY
