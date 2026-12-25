@@ -1,4 +1,3 @@
-
 name: QuestNest Render
 run-name: "QuestNest | ${{ inputs.title || inputs.source || 'Render' }}"
 on:
@@ -38,6 +37,20 @@ on:
         description: 'Opcioni naziv scene (prazno = automatski)'
         type: string
         default: ''
+      lesson:
+        description: "Opcioni broj QuestNest lekcije (npr. 1; prazno = sve)"
+        type: string
+        default: ''
+      narration:
+        description: "Original iz skripte / silent cela / quick kratka proba (QuestNest)"
+        type: choice
+        default: 'original'
+        options: ['original', 'silent', 'quick']
+      destination:
+        description: "Rezultat: GitHub ZIP / Google Drive MP4 / oba / samo opisi"
+        type: choice
+        default: 'artifact'
+        options: ['artifact', 'drive', 'both', 'descriptions']
       force:
         description: 'Zanemari checkpoint i renderuj ponovo'
         type: boolean
@@ -51,6 +64,17 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       shards: ${{ steps.plan.outputs.shards }}
     steps:
+      - name: Check Drive configuration before rendering
+        if: inputs.destination == 'drive'
+        env:
+          DRIVE_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          DRIVE_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+          DRIVE_REFRESH: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+        run: |
+          if [[ -z "$DRIVE_ID" || -z "$DRIVE_SECRET" || -z "$DRIVE_REFRESH" ]]; then
+            echo "::error::Google Drive is not configured. Add the three Actions secrets using GOOGLE_DRIVE_SETUP_SR.md, or select GitHub ZIP."
+            exit 1
+          fi
       - id: plan
         env:
           QN_SHARDS: ${{ inputs.shards || '1' }}
@@ -79,7 +103,10 @@ jobs:
       QN_SHARDS: ${{ needs.plan.outputs.shards }}
       QN_INDEX: ${{ matrix.index }}
       QN_SCENE: ${{ inputs.scene || '' }}
+      QN_LESSON: ${{ inputs.lesson || '' }}
+      QN_NARRATION: ${{ inputs.narration || 'original' }}
       QN_FORCE: ${{ inputs.force || false }}
+      QN_DESTINATION: ${{ inputs.destination || 'artifact' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,30 +116,33 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Install system dependencies
+        if: inputs.destination != 'descriptions'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation
+          sudo apt-get install -y --no-install-recommends ffmpeg libcairo2-dev libpango1.0-dev pkg-config build-essential python3-dev texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science dvisvgm fonts-dejavu fonts-liberation fonts-noto-core
           python -m pip install -r requirements.txt
           python -m manim --version
       - name: Unit tests
+        if: inputs.destination != 'descriptions'
         run: python -m unittest discover -s tests -v
       - name: Restore checkpoint
+        if: inputs.destination != 'descriptions'
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           path: .questnest-cache
-          key: qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: qn-v3-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py', 'describe.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-
+            qn-v3-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py', 'describe.py') }}-${{ matrix.index }}-
       - name: Render assigned scenes
         run: python workflow_entry.py
       - name: Save checkpoint
-        if: always() && !cancelled()
+        if: always() && !cancelled() && inputs.destination != 'descriptions'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: .questnest-cache
-          key: qn-v1-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: qn-v3-${{ runner.os }}-${{ hashFiles('input/**', 'requirements.txt', 'constraints.txt', 'render.py', 'describe.py') }}-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload shard
         if: always() && !cancelled()
         uses: actions/upload-artifact@v4
@@ -122,15 +152,25 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
-          retention-days: 7
+          retention-days: 1
   package:
     needs: [plan, render]
     if: always() && !cancelled() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 100
+    permissions:
+      contents: write
+      actions: read
+    env:
+      QN_DESTINATION: ${{ inputs.destination || 'artifact' }}
+      QN_PRIVATE_REPO: ${{ github.event.repository.private }}
+      QN_TITLE: ${{ inputs.title || 'QuestNest' }}
+      QN_SHARDS: ${{ needs.plan.outputs.shards }}
     steps:
+      # Delivery scripts from the trusted default branch only; never execute uploaded Python here.
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -138,9 +178,41 @@ jobs:
           pattern: questnest-shard-*
           path: artifacts
           merge-multiple: false
-      - name: Merge and package
-        run: python3 merge.py --shards "${{ needs.plan.outputs.shards }}" --allow-partial
-      - uses: actions/upload-artifact@v4
+      - name: Merge and generate social reports
+        id: merge
+        run: |
+          args=()
+          case "$QN_DESTINATION" in
+            descriptions) args+=(--descriptions-only --no-zip) ;;
+            drive) args+=(--no-zip) ;;
+            artifact|both) ;;
+            *) exit 1 ;;
+          esac
+          python3 merge.py --shards "$QN_SHARDS" --allow-partial "${args[@]}"
+      - name: Install Google Drive client
+        if: inputs.destination == 'drive' || inputs.destination == 'both'
+        continue-on-error: true
+        run: |
+          python3 -m venv "$RUNNER_TEMP/questnest-drive-venv"
+          "$RUNNER_TEMP/questnest-drive-venv/bin/python" -m pip install -r requirements-drive.txt
+      - name: Send verified MP4s to Google Drive
+        id: drive
+        if: inputs.destination == 'drive' || inputs.destination == 'both'
+        continue-on-error: true
+        env:
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+          GOOGLE_DRIVE_REFRESH_TOKEN: ${{ secrets.GOOGLE_DRIVE_REFRESH_TOKEN }}
+        run: |
+          if [[ -x "$RUNNER_TEMP/questnest-drive-venv/bin/python" ]]; then
+            py="$RUNNER_TEMP/questnest-drive-venv/bin/python"
+          else
+            py=python3
+          fi
+          "$py" drive_upload.py --title "$QN_TITLE"
+      - name: Downloadable MP4 ZIP
+        if: inputs.destination == 'artifact' || inputs.destination == 'both' || inputs.destination == ''
+        uses: actions/upload-artifact@v4
         with:
           name: QuestNest-MP4
           path: dist/
@@ -148,6 +220,32 @@ jobs:
           compression-level: 0
           overwrite: true
           retention-days: 7
+      - name: Downloadable reports and social descriptions
+        if: inputs.destination == 'drive' || inputs.destination == 'descriptions'
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuestNest-Reports
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: Fallback MP4 artifact when Drive fails
+        if: always() && !cancelled() && steps.merge.outcome == 'success' && inputs.destination == 'drive' && steps.drive.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuestNest-MP4-Fallback
+          path: merged/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+      - name: Publish dashboard metadata (public repository means public descriptions)
+        if: always() && !cancelled() && steps.merge.outcome == 'success'
+        continue-on-error: true
+        env:
+          QN_RESULT_TOKEN: ${{ github.token }}
+        run: python3 publish_results.py --destination "$QN_DESTINATION"
       - name: Summary and final status
         if: always() && !cancelled()
         run: |
@@ -155,10 +253,17 @@ jobs:
           import json,os,sys
           from pathlib import Path
           r=json.loads(Path('dist/report.json').read_text())
-          s=r['counts']
+          s=r['counts'];mode=os.environ['QN_DESTINATION']
+          d=json.loads(Path('dist/drive_result.json').read_text()) if Path('dist/drive_result.json').exists() else {}
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-              print('## QuestNest render results',file=f)
+              print('## QuestNest results',file=f)
               for k,v in s.items(): print(f'- {k}: {v}',file=f)
-              print('Download **QuestNest-MP4** from Artifacts.',file=f)
-          sys.exit(1 if s['failed'] else 0)
+              if mode in ('drive','both'):
+                  print('- Google Drive: '+str(d.get('status','not completed')),file=f)
+                  import re
+                  folder=d.get('folder_id','')
+                  if re.fullmatch(r'[A-Za-z0-9_-]{1,200}',folder):print('[Open Google Drive folder](https://drive.google.com/drive/folders/'+folder+')',file=f)
+                  elif d.get('status') in ('success','partial'):print('[Open My Drive](https://drive.google.com/drive/my-drive) and find the QuestNest folder for this run.',file=f)
+              print('Copy descriptions in the QuestNest web panel or download social_metadata.html from Artifacts.',file=f)
+          sys.exit(1 if s['failed'] or (mode in ('drive','both') and d.get('status')!='success') else 0)
           PY

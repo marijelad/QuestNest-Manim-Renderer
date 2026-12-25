@@ -1,2 +1,4 @@
 -c constraints.txt
-manim==0.19.0
+manim==0.21.0
+edge-tts==7.4.2
+mutagen==1.48.1

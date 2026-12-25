@@ -14,6 +14,8 @@ def main(argv=None):
     p.add_argument("--shards",type=int,required=True)
     p.add_argument("--part-mib",type=int,default=1500)
     p.add_argument("--allow-partial",action="store_true")
+    p.add_argument("--descriptions-only",action="store_true")
+    p.add_argument("--no-zip",action="store_true")
     a=p.parse_args(argv)
     if not 1<=a.shards<=8 or a.part_mib<1: p.error("Invalid shard/part limits")
     output, dist=Path(a.output),Path(a.dist)
@@ -34,7 +36,7 @@ def main(argv=None):
                     rel=Path(row[field])
                     if len(rel.parts)!=2 or rel.parts[0]!=kind or rel.name in {".",".."}: raise ValueError("Invalid report path")
                     src=folder/rel; dst=output/rel
-                    if not src.is_file():
+                    if not src.is_file() or src.is_symlink():
                         row.update(status="failed",error=f"Missing shard file: {rel}");row.pop(field,None);continue
                     if field=="file" and digest(src)!=row.get("sha256"):
                         row.update(status="failed",error=f"Checksum mismatch: {rel}");row.pop(field,None);continue
@@ -44,9 +46,17 @@ def main(argv=None):
                 rows.append(row)
         except (OSError,ValueError,KeyError,TypeError) as e:
             rows.append({"source":f"runner {i}","scene":"","status":"failed","error":str(e)})
-    if not any(r.get("file") and r["status"] in {"cached","rendered"} for r in rows):
+    if not a.descriptions_only and not any(r.get("file") and r["status"] in {"cached","rendered"} for r in rows):
         rows.append({"source":"all runners","scene":"","status":"failed","error":"No valid MP4 produced."})
-    report=write_report(output,rows,{"shards":a.shards})
+    if a.descriptions_only and not any(r["status"]=="described" for r in rows):
+        rows.append({"source":"all runners","scene":"","status":"failed","error":"No descriptions produced."})
+    report=write_report(output,rows,{"shards":a.shards,"descriptions_only":a.descriptions_only})
+    # Small metadata files are always downloadable, even without a video ZIP.
+    for name in ("report.json","social_metadata.json","social_metadata.csv","social_metadata.html","failed_lessons.txt"):
+        shutil.copy2(output/name,dist/name)
+    if a.no_zip:
+        print(json.dumps(report["counts"]))
+        return 0 if a.allow_partial or not report["counts"]["failed"] else 1
     # Independent archives, rather than proprietary split ZIP segments.
     import zipfile
     videos=sorted((output/"videos").glob("*.mp4"))

@@ -6,7 +6,9 @@ import stat, subprocess, sys, tempfile, time, tokenize, zipfile, uuid
 from pathlib import Path, PurePosixPath
 from fractions import Fraction
 
-VERSION = "1.0-preview"
+from describe import describe, write_social
+
+VERSION = "3.0-drive-social"
 MAX_EXTRACT = 8 * 1024**3
 MAX_FILES = 25000
 SCENE_BASES = {"Scene", "ThreeDScene", "MovingCameraScene", "ZoomedScene",
@@ -54,14 +56,34 @@ def safe_extract(archive, destination):
                 with z.open(item) as src, path.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
 
+def course_root(path):
+    """Recognize an intact QuestNest course structure without importing user code."""
+    for root in path.parents:
+        if (root/"shared"/"base_scene.py").is_file() and (root/"lessons").is_dir():
+            return root
+    return None
+
+def course_lesson(path, root):
+    if not root or path.name != "lesson.py":
+        return None
+    try:
+        rel = path.relative_to(root/"lessons")
+    except ValueError:
+        return None
+    if len(rel.parts) != 3:
+        return None
+    match = re.match(r"^(\d+)_", path.parent.name)
+    return int(match.group(1)) if match else None
+
 def scene_names(path):
     with tokenize.open(path) as f:
         tree = ast.parse(f.read(), filename=str(path))
     known = set(SCENE_BASES)
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("manim"):
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
             for name in node.names:
-                if name.name in SCENE_BASES or name.name.endswith("Scene"):
+                if (mod.startswith("manim") and (name.name in SCENE_BASES or name.name.endswith("Scene"))) or (mod == "shared.base_scene" and name.name == "LessonSceneBase"):
                     known.add(name.asname or name.name)
     def base_name(base):
         if isinstance(base, ast.Name): return base.id
@@ -89,6 +111,15 @@ def walk(root):
         files.extend(Path(base)/n for n in sorted(names) if not (Path(base)/n).is_symlink())
     return sorted(files, key=lambda p: p.relative_to(root).as_posix())
 
+def append_script(scripts,label,path,asset_root):
+    root = course_root(path)
+    if root is not None:
+        # Course helper / test / authoring files are not standalone lesson scenes.
+        if course_lesson(path,root) is None:
+            return
+        asset_root = root
+    scripts.append((label,path,asset_root))
+
 def collect(sources, scratch):
     scripts, errors = [], []
     for i, source in enumerate(sources):
@@ -102,23 +133,23 @@ def collect(sources, scratch):
             rel = f.relative_to(source).as_posix() if source.is_dir() else ""
             label = prefix + ("/"+rel if rel else "")
             if f.suffix.lower() == ".py":
-                scripts.append((label,f,source if source.is_dir() else source.parent))
+                append_script(scripts,label,f,source if source.is_dir() else source.parent)
             elif f.suffix.lower() == ".zip":
                 dst = scratch / hashlib.sha256(label.encode()).hexdigest()[:16]
                 try:
                     safe_extract(f,dst)
                     for p in walk(dst):
                         if p.suffix.lower()==".py":
-                            scripts.append((label+"/"+p.relative_to(dst).as_posix(),p,dst))
+                            append_script(scripts,label+"/"+p.relative_to(dst).as_posix(),p,dst)
                 except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as e:
                     errors.append({"source":label,"scene":"","status":"failed","error":str(e)})
     return sorted(scripts), errors
 
 def fingerprint(sources, args):
     h = hashlib.sha256()
-    h.update(json.dumps([VERSION,args.resolution,args.fps,args.scene,args.renderer,sys.version,
+    h.update(json.dumps([VERSION,args.resolution,args.fps,args.scene,args.renderer,args.lesson,args.narration,sys.version,
                          os.name], sort_keys=True).encode())
-    for path in (ROOT/"render.py", ROOT/"requirements.txt",ROOT/"constraints.txt"):
+    for path in (ROOT/"render.py", ROOT/"describe.py", ROOT/"requirements.txt",ROOT/"constraints.txt"):
         h.update(digest(path).encode())
     try:
         from importlib.metadata import version
@@ -127,7 +158,7 @@ def fingerprint(sources, args):
         h.update(b"manim-not-installed")
     # Conservative invalidation: changing any source or companion asset invalidates cache.
     for source in sources:
-        base = source if source.is_dir() else source.parent
+        base = source if source.is_dir() else (course_root(source) or source.parent)
         paths = walk(source) if source.is_dir() or source.suffix.lower()==".zip" else walk(base)
         for path in paths:
             if not path.is_file(): continue
@@ -136,40 +167,66 @@ def fingerprint(sources, args):
             h.update(digest(path).encode())
     return h.hexdigest()
 
-def video_info(path, resolution, fps, decode=True):
-    p = subprocess.run(["ffprobe","-v","error","-select_streams","v:0",
-        "-show_entries","stream=width,height,avg_frame_rate,codec_name:format=duration",
+def video_info(path, resolution, fps, decode=True, require_audio=False):
+    p = subprocess.run(["ffprobe","-v","error","-show_chapters",
+        "-show_entries","stream=codec_type,width,height,avg_frame_rate,codec_name:format=duration:chapter=id",
         "-of","json",str(path)],capture_output=True,text=True,timeout=60)
     if p.returncode: raise ValueError(p.stderr.strip() or "ffprobe error")
     data = json.loads(p.stdout)
-    stream = data["streams"][0]
+    streams = data.get("streams",[])
+    stream = next((x for x in streams if x.get("codec_type")=="video"),None)
+    audio = [x for x in streams if x.get("codec_type")=="audio"]
+    subtitles = [x for x in streams if x.get("codec_type")=="subtitle"]
+    if stream is None: raise ValueError("MP4 nema video tok")
+    if require_audio and not audio: raise ValueError("QuestNest originalni režim zahteva audio tok, ali MP4 je bez zvuka.")
     duration = float(data["format"]["duration"])
     actual_fps = float(Fraction(stream["avg_frame_rate"]))
     size = f'{stream["width"]},{stream["height"]}'
     if duration <= 0 or size != resolution or abs(actual_fps-fps) > 0.05:
         raise ValueError(f"Neodgovarajući video: {size}, {actual_fps:.3f} FPS, {duration:.3f}s; očekivano {resolution}, {fps} FPS")
     if decode:
-        p = subprocess.run(["ffmpeg","-v","error","-xerror","-i",str(path),"-map","0:v:0","-f","null","-"],
+        p = subprocess.run(["ffmpeg","-v","error","-xerror","-i",str(path),"-map","0:v:0","-map","0:a?","-f","null","-"],
                            capture_output=True,text=True,timeout=900)
         if p.returncode: raise ValueError("Dekodiranje nije uspelo: "+p.stderr[-500:])
     return {"duration_seconds":round(duration,3),"width":stream["width"],"height":stream["height"],
             "fps":round(actual_fps,3),"codec":stream["codec_name"],"bytes":path.stat().st_size,
+            "audio_streams":len(audio),"subtitle_streams":len(subtitles),"chapters":len(data.get("chapters",[])),
             "sha256":digest(path)}
 
 def safe_name(value):
     return re.sub(r"[^A-Za-z0-9_.-]+","_",value).strip("._")[:75] or "lesson"
 
+def description_entry(label,path,scene):
+    try: return describe(path,scene)
+    except Exception: return None
+
 def run_job(job, args, output, cache, scratch):
     label,path,asset_root,scene = job
     token = hashlib.sha256((label+"\0"+scene).encode()).hexdigest()[:16]
-    name = f"{safe_name(path.stem)}__{safe_name(scene)}__{token}"
+    root = course_root(path)
+    lesson_no = course_lesson(path,root)
+    grade = re.fullmatch(r"Grade(\d+)Lesson",scene)
+    title = f"QuestNest_Y{grade.group(1)}_{lesson_no:02d}" if grade and lesson_no is not None else safe_name(path.stem)
+    mode_suffix = "_SILENT_QUICK" if lesson_no is not None and args.narration=="quick" else ("_SILENT" if lesson_no is not None and args.narration=="silent" else "")
+    name = f"{title}{mode_suffix}__{safe_name(scene)}__{token}"
+    require_audio = lesson_no is not None and args.narration=="original"
     dest = output/"videos"/(name+".mp4")
     log = output/"logs"/(name+".log")
-    entry = {"source":label,"scene":scene,"status":"failed","log":f"logs/{log.name}"}
+    entry = {"source":label,"scene":scene,"status":"failed","log":f"logs/{log.name}",
+             "lesson_number":lesson_no,"narration":args.narration if lesson_no is not None else "script",
+             "social":description_entry(label,path,scene)}
+    if lesson_no is None and args.narration!="original":
+        error="Silent/quick režim podržan je samo za kompletne prepoznate QuestNest pakete."
+        log.write_text(error,encoding="utf-8")
+        return dict(entry,error=error)
+    if lesson_no is None and "shared.base_scene" in path.read_text(encoding="utf-8",errors="replace"):
+        error="Ova skripta zavisi od shared/base_scene.py. Učitaj ceo kurs ZIP ili folder sa shared resursima."
+        log.write_text(error,encoding="utf-8")
+        return dict(entry,error=error)
     cache_file = cache/(token+".mp4")
     if not args.force and cache_file.is_file():
         try:
-            info = video_info(cache_file,args.resolution,args.fps)
+            info = video_info(cache_file,args.resolution,args.fps,require_audio=require_audio)
             shutil.copy2(cache_file,dest)
             log.write_text("Validiran checkpoint; render nije ponovljen.\n",encoding="utf-8")
             return dict(entry,status="cached",file=f"videos/{dest.name}",**info)
@@ -183,10 +240,16 @@ def run_job(job, args, output, cache, scratch):
             cmd = [sys.executable,"-m","manim","render","--renderer",args.renderer,
                    "--format","mp4","-r",args.resolution,"--fps",str(args.fps),
                    "--media_dir",str(media),"--disable_caching","-o",name,str(path),scene]
-            cwd = path.parent if i == 0 or asset_root == path.parent else asset_root
+            cwd = root if root is not None else (path.parent if i == 0 or asset_root == path.parent else asset_root)
             # Preserve caller environment; add script and asset roots for local imports.
             env = dict(os.environ)
-            env["PYTHONPATH"] = os.pathsep.join([str(path.parent),str(asset_root),env.get("PYTHONPATH","")])
+            env["PYTHONPATH"] = os.pathsep.join([str(asset_root),str(path.parent),env.get("PYTHONPATH","")])
+            if root is not None:
+                width,height=args.resolution.split(",")
+                env.update(QN_PIXEL_WIDTH=width,QN_PIXEL_HEIGHT=height,QN_FPS=str(args.fps),
+                           QN_SILENT_PREVIEW="0" if args.narration=="original" else "1",
+                           QN_QUICK="1" if args.narration=="quick" else "0")
+                env.pop("QN_QA_DIR",None)
             # No GitHub credentials are needed by user scripts.
             for key in list(env):
                 if key in {"GITHUB_TOKEN","GH_TOKEN","ACTIONS_RUNTIME_TOKEN","ACTIONS_ID_TOKEN_REQUEST_TOKEN"}:
@@ -199,7 +262,7 @@ def run_job(job, args, output, cache, scratch):
                               if "partial_movie_files" not in p.parts and p.stem == name]
                 if len(candidates)!=1:
                     raise ValueError(f"Očekivan tačno jedan finalni MP4; pronađeno {len(candidates)}")
-                info = video_info(candidates[0],args.resolution,args.fps)
+                info = video_info(candidates[0],args.resolution,args.fps,require_audio=require_audio)
                 shutil.copy2(candidates[0],dest)
                 tmp = cache_file.with_name(cache_file.name + "." + uuid.uuid4().hex + ".tmp")
                 shutil.copy2(dest,tmp); tmp.replace(cache_file)
@@ -213,10 +276,11 @@ def run_job(job, args, output, cache, scratch):
 
 def write_report(output, rows, metadata):
     output.mkdir(parents=True,exist_ok=True)
-    counts = {s:sum(r["status"]==s for r in rows) for s in ("rendered","cached","failed","skipped")}
+    counts = {s:sum(r["status"]==s for r in rows) for s in ("rendered","cached","failed","skipped","described")}
     report = {"version":VERSION,**metadata,"counts":counts,"results":rows}
     (output/"report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-    columns = ["source","scene","status","file","duration_seconds","width","height","fps","codec","bytes","sha256","log","error"]
+    write_social(output,rows)
+    columns = ["source","scene","status","file","duration_seconds","width","height","fps","codec","audio_streams","subtitle_streams","chapters","lesson_number","narration","bytes","sha256","log","error"]
     with (output/"video_manifest.csv").open("w",encoding="utf-8-sig",newline="") as f:
         writer=csv.DictWriter(f,fieldnames=columns,extrasaction="ignore"); writer.writeheader();writer.writerows(rows)
     (output/"failed_lessons.txt").write_text("\n".join(f'{r["source"]} :: {r["scene"]} :: {r.get("error","")}' for r in rows if r["status"]=="failed"),encoding="utf-8")
@@ -247,6 +311,9 @@ def main(argv=None):
     p.add_argument("--fps",type=int,choices=(15,24,25,30,50,60),default=30)
     p.add_argument("--renderer",choices=("cairo","opengl"),default="cairo")
     p.add_argument("--scene",default="")
+    p.add_argument("--lesson",type=int,default=None,help="Render one numbered lesson from QuestNest course")
+    p.add_argument("--narration",choices=("original","silent","quick"),default="original",
+                   help="original follows script (may use Edge TTS); silent/quick only supported for QuestNest course")
     p.add_argument("--workers",type=int,default=2)
     p.add_argument("--retries",type=int,default=1)
     p.add_argument("--timeout",type=int,default=1800)
@@ -254,12 +321,14 @@ def main(argv=None):
     p.add_argument("--shard-index",type=int,default=0)
     p.add_argument("--force",action="store_true")
     p.add_argument("--no-zip",action="store_true")
+    p.add_argument("--descriptions-only",action="store_true")
     p.add_argument("--allow-partial",action="store_true")
     args=p.parse_args(argv)
     if not re.fullmatch(r"[1-9][0-9]{1,3},[1-9][0-9]{1,3}",args.resolution): p.error("Format: WIDTH,HEIGHT")
     if any(int(x)%2 for x in args.resolution.split(",")): p.error("Dimenzije moraju biti parne")
     if not (1<=args.workers<=16 and 0<=args.retries<=3 and 1<=args.shards<=8 and 0<=args.shard_index<args.shards and args.timeout>0): p.error("Neispravni limiti")
     if args.scene and not args.scene.isidentifier(): p.error("Naziv scene mora biti Python identifikator")
+    if args.lesson is not None and not 1<=args.lesson<=999: p.error("Broj lekcije mora biti 1–999")
     output=Path(args.output).resolve()
     sources=[Path(x).resolve() for x in args.sources]
     cache_base=Path(args.cache).resolve()
@@ -279,6 +348,8 @@ def main(argv=None):
         jobs=[]
         for label,path,asset_root in scripts:
             try:
+                if args.lesson is not None and course_lesson(path,course_root(path)) != args.lesson:
+                    continue
                 scenes=scene_names(path)
                 if args.scene:
                     scenes=[args.scene] if (args.scene in scenes or len(scripts)==1) else []
@@ -288,16 +359,26 @@ def main(argv=None):
             except (SyntaxError,UnicodeError,OSError) as e:
                 rows.append({"source":label,"scene":"","status":"failed","error":str(e)})
         if not jobs and not any(r["status"]=="failed" for r in rows):
-            rows.append({"source":"input","scene":"","status":"failed","error":"Nije pronađena nijedna Manim scena."})
+            rows.append({"source":"input","scene":"","status":"failed","error":"Nije pronađena nijedna Manim scena za izabrani ulaz/broj lekcije."})
         # Discovery failures reported by shard 0 only. Stable round-robin scene distribution.
         rows=rows if args.shard_index==0 else []
         jobs=jobs[args.shard_index::args.shards]
-        cache=cache_base/fingerprint(sources,args)
-        cache.mkdir(parents=True,exist_ok=True)
-        if jobs and (not shutil.which("ffprobe") or not shutil.which("ffmpeg")):
+        cache=cache_base/fingerprint(sources,args) if not args.descriptions_only else cache_base
+        if not args.descriptions_only: cache.mkdir(parents=True,exist_ok=True)
+        if args.descriptions_only:
+            for label,path,asset_root,scene in jobs:
+                social=description_entry(label,path,scene)
+                lesson_no=course_lesson(path,course_root(path))
+                rows.append({"source":label,"scene":scene,"status":"described" if social else "failed","narration":"not-rendered","lesson_number":lesson_no,"social":social,**({} if social else {"error":"Static description generation failed"})})
+        elif jobs and (not shutil.which("ffprobe") or not shutil.which("ffmpeg")):
             rows.extend({"source":j[0],"scene":j[3],"status":"failed","error":"FFmpeg/FFprobe nisu na PATH."} for j in jobs)
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+            # Voiceover cache uses fixed per-utterance temporary names. Avoid concurrent
+            # processes writing the same cache within this runner.
+            course_voiced = args.narration=="original" and any(course_root(j[1]) for j in jobs)
+            effective_workers = 1 if course_voiced else args.workers
+            if effective_workers != args.workers: print("QuestNest original: 1 worker per runner to protect shared voice cache",flush=True)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=effective_workers) as pool:
                 pending={pool.submit(run_job,j,args,output,cache,scratch):j for j in jobs}
                 for f in concurrent.futures.as_completed(pending):
                     j=pending[f]
@@ -305,7 +386,7 @@ def main(argv=None):
                     except Exception as e: row={"source":j[0],"scene":j[3],"status":"failed","error":str(e)}
                     rows.append(row); print(row["status"],row["source"],row["scene"],flush=True)
     rows.sort(key=lambda r:(r["source"],r["scene"]))
-    report=write_report(output,rows,{"shard":args.shard_index,"shards":args.shards,"resolution":args.resolution,"fps":args.fps,"elapsed_seconds":round(time.time()-began,2)})
+    report=write_report(output,rows,{"shard":args.shard_index,"shards":args.shards,"resolution":args.resolution,"fps":args.fps,"lesson":args.lesson,"narration":args.narration,"elapsed_seconds":round(time.time()-began,2)})
     if not args.no_zip: package(output,output.with_name(output.name+".zip"))
     print(json.dumps(report["counts"],ensure_ascii=False))
     return 0 if args.allow_partial or not report["counts"]["failed"] else 1

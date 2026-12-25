@@ -101,6 +101,25 @@ subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','color=c=blue:s='+s
         q,r=self.launch("out-scene",source,"--scene","Geometry")
         self.assertEqual(q.returncode,0,q.stdout+q.stderr)
         self.assertEqual(r["counts"]["rendered"],1)
+    def test_questnest_course_detection_and_selection(self):
+        source=self.input/"course.zip"
+        with zipfile.ZipFile(source,"w") as z:
+            z.writestr("course/shared/base_scene.py","from manim import Scene\nclass LessonSceneBase(Scene): pass")
+            z.writestr("course/lessons/01_unit/01_first/lesson.py","from shared.base_scene import LessonSceneBase\nclass Grade9Lesson(LessonSceneBase): pass")
+            z.writestr("course/lessons/01_unit/02_second/lesson.py","from shared.base_scene import LessonSceneBase as Parent\nclass Grade9Lesson(Parent): pass")
+            z.writestr("course/validation/diagnostic.py","from manim import Scene\nclass Diagnostic(Scene): pass")
+        scratch=self.root/"discovery"
+        scripts,errors=render.collect([source],scratch)
+        self.assertFalse(errors);self.assertEqual(len(scripts),2)
+        self.assertEqual([render.scene_names(x[1]) for x in scripts],[["Grade9Lesson"],["Grade9Lesson"]])
+        self.assertTrue(all((x[2]/"shared/base_scene.py").is_file() for x in scripts))
+        q,r=self.launch("out-quick",source,"--lesson","2","--narration","quick")
+        self.assertEqual(q.returncode,0,q.stdout+q.stderr);self.assertEqual(r["counts"]["rendered"],1)
+        self.assertEqual(r["results"][0]["lesson_number"],2)
+        self.assertEqual(r["results"][0]["narration"],"quick")
+        q,r=self.launch("out-original",source,"--lesson","2")
+        self.assertEqual(q.returncode,1);self.assertEqual(r["counts"]["failed"],1)
+        self.assertIn("audio",r["results"][0]["error"])
     def test_invalid_mp4(self):
         path=self.root/"invalid.mp4";path.write_bytes(b"not an MP4")
         with self.assertRaises(ValueError):render.video_info(path,"160,90",30)
