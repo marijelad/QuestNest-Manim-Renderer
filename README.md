@@ -8,3 +8,5 @@ Ovaj renderer je trenutno javni: ulazi, grane, artefakti, opisi i logovi su javn
 Za tehnički pregled rezultata vidi TEST_REPORT.md i TEST_REPORT_V21.md. Automatizovani testovi: python -m unittest discover -s tests -v (na serveru ovaj korak izvršava workflow).
 
 Opcioni [Social Publisher — uputstvo](SOCIAL_SETUP_SR.md): YouTube, Facebook Page, Instagram Professional i Pinterest uz sopstvene OAuth dozvole. TikTok/X su ručne opcije.
+
+Nova nebrendirana serija i responsive formati: [Real-Life setup](REAL_LIFE_SETUP_SR.md).

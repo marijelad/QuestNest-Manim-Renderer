@@ -206,7 +206,12 @@ def run_job(job, args, output, cache, scratch):
     root = course_root(path)
     lesson_no = course_lesson(path,root)
     grade = re.fullmatch(r"Grade(\d+)Lesson",scene)
-    title = f"QuestNest_Y{grade.group(1)}_{lesson_no:02d}" if grade and lesson_no is not None else safe_name(path.stem)
+    meta=description_entry(label,path,scene)
+    neutral=isinstance(meta,dict) and meta.get("series")=="Real-Life Mathematics" and re.fullmatch(r"Y(?:06|07|08|09|10|11|12)-[0-9]{3}",str(meta.get("lesson_id","")))
+    title = (safe_name(meta["lesson_id"]+"_"+meta["lesson_title"]) if neutral else f"QuestNest_Y{grade.group(1)}_{lesson_no:02d}" if grade and lesson_no is not None else safe_name(path.stem))
+    if neutral:
+        width,height=map(int,args.resolution.split(","))
+        title += "_Mobile" if height>width else "_Landscape"
     mode_suffix = "_SILENT_QUICK" if lesson_no is not None and args.narration=="quick" else ("_SILENT" if lesson_no is not None and args.narration=="silent" else "")
     name = f"{title}{mode_suffix}__{safe_name(scene)}__{token}"
     require_audio = lesson_no is not None and args.narration=="original"
@@ -214,7 +219,7 @@ def run_job(job, args, output, cache, scratch):
     log = output/"logs"/(name+".log")
     entry = {"source":label,"scene":scene,"status":"failed","log":f"logs/{log.name}",
              "lesson_number":lesson_no,"narration":args.narration if lesson_no is not None else "script",
-             "social":description_entry(label,path,scene)}
+             "social":meta}
     if lesson_no is None and args.narration!="original":
         error="Silent/quick režim podržan je samo za kompletne prepoznate QuestNest pakete."
         log.write_text(error,encoding="utf-8")

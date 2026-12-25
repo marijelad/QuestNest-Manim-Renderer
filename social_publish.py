@@ -13,6 +13,7 @@ META_VERSION = "v27.0"
 MAX_FILES = 10
 SAFE_SUBPROCESS_ENV={"PATH":os.environ.get("PATH",os.defpath),"LANG":"C.UTF-8"}
 SCOPE = ["https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly"]
+PLAYLIST_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
 class SafeError(Exception): pass
 
 def required(env, *names):
@@ -56,13 +57,17 @@ def metadata(row,o):
         x=clean(x,60)
         if x and size+len(x)+3<=470:
             tags.append(x);size+=len(x)+3
-    return {"title":title,"description":desc,"caption":(caption+"\n"+hashtags).strip(),"tags":tags}
+    result={"title":title,"description":desc,"caption":(caption+"\n"+hashtags).strip(),"tags":tags}
+    if o.get("route_series") is True and social.get("series")=="Real-Life Mathematics" and isinstance(social.get("grade"),int) and 6<=social["grade"]<=12:
+        result["series_year"]=social["grade"]
+    return result
 
 def candidates(root):
     r=json.loads((root/"report.json").read_text())
     for row in r.get("results",[]):
         if row.get("status") not in ("rendered","cached"):continue
         if row.get("narration")=="quick" or "SILENT_QUICK" in str(row.get("file","")).upper():continue
+        if (row.get("social") or {}).get("series")=="Real-Life Mathematics" and (row.get("narration")!="original" or not row.get("audio_streams")):continue
         rel=Path(row.get("file") or "")
         if len(rel.parts)!=2 or rel.parts[0]!="videos" or rel.suffix.lower()!=".mp4":continue
         p=root/rel
@@ -104,15 +109,32 @@ def reserve(env,platform,sha,request=http):
             request("GET",base+"/git/ref/"+ref,token,headers=dict(headers));return False
         raise
 
-def youtube_client(env):
+def youtube_client(env,route=False):
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     client,secret,refresh,expected=required(env,"YOUTUBE_CLIENT_ID","YOUTUBE_CLIENT_SECRET","YOUTUBE_REFRESH_TOKEN","YOUTUBE_CHANNEL_ID")
-    creds=Credentials(token=None,token_uri="https://oauth2.googleapis.com/token",refresh_token=refresh,client_id=client,client_secret=secret,scopes=SCOPE)
+    creds=Credentials(token=None,token_uri="https://oauth2.googleapis.com/token",refresh_token=refresh,client_id=client,client_secret=secret,scopes=[PLAYLIST_SCOPE] if route else SCOPE)
     svc=build("youtube","v3",credentials=creds,cache_discovery=False)
     channels=svc.channels().list(part="id",mine=True).execute()
     if not any(x.get("id")==expected for x in channels.get("items",[])):raise SafeError("YouTube token does not match configured channel")
     return svc
+
+def youtube_playlist(svc,year,privacy):
+    if not isinstance(year,int) or not 6<=year<=12:raise SafeError("Invalid series year")
+    if privacy not in ("private","unlisted","public"):raise SafeError("Invalid playlist privacy")
+    title=f"Year {year} Real-Life Maths"+(" (Private)" if privacy=="private" else " (Unlisted)" if privacy=="unlisted" else "")
+    token=None
+    while True:
+        opts={"part":"snippet,status","mine":True,"maxResults":50}
+        if token:opts["pageToken"]=token
+        response=svc.playlists().list(**opts).execute()
+        for row in response.get("items",[]):
+            if row.get("snippet",{}).get("title")==title and row.get("status",{}).get("privacyStatus")==privacy:
+                return ident(row.get("id"),r"[A-Za-z0-9_-]{1,200}")
+        token=response.get("nextPageToken")
+        if not token:break
+    row=svc.playlists().insert(part="snippet,status",body={"snippet":{"title":title,"description":f"Year {year} original real-life maths lessons."},"status":{"privacyStatus":privacy}}).execute()
+    return ident(row.get("id"),r"[A-Za-z0-9_-]{1,200}")
 
 def youtube(svc,p,m,o,media_factory=None):
     if media_factory is None:
@@ -120,10 +142,18 @@ def youtube(svc,p,m,o,media_factory=None):
         media_factory=MediaFileUpload
     body={"snippet":{"title":m["title"],"description":m["description"].encode("utf-8")[:5000].decode("utf-8","ignore"),"tags":m["tags"],"categoryId":"27"},
           "status":{"privacyStatus":o["privacy"],"selfDeclaredMadeForKids":o["audience"]=="kids"}}
+    # Resolve the playlist before upload, so missing playlist permission fails before sending video.
+    playlist_id=youtube_playlist(svc,m["series_year"],o["privacy"]) if m.get("series_year") else None
     req=svc.videos().insert(part="snippet,status",body=body,notifySubscribers=False,media_body=media_factory(str(p),mimetype="video/mp4",chunksize=8*1024*1024,resumable=True))
     result=None
     while result is None: _,result=req.next_chunk(num_retries=2)
     if not result.get("id"):raise SafeError("No YouTube upload receipt")
+    # The lock must remain if the upload is accepted but playlist assignment fails.
+    if playlist_id:
+        try:
+            item=svc.playlistItems().insert(part="snippet",body={"snippet":{"playlistId":playlist_id,"resourceId":{"kind":"youtube#video","videoId":ident(result["id"],r"[A-Za-z0-9_-]{1,100}")}}}).execute()
+            if not item.get("id"):raise SafeError("No playlist receipt")
+        except Exception:return "accepted_needs_playlist"
     # An upload receipt is not a guarantee that transcoding/public availability has finished.
     return "accepted"
 
@@ -181,8 +211,25 @@ def cover(p,temp):
     if not target.is_file():raise SafeError("No Pinterest cover")
     return base64.b64encode(target.read_bytes()).decode()
 
+def pinterest_board(env,year,request=http):
+    token,=required(env,"PINTEREST_ACCESS_TOKEN")
+    if not isinstance(year,int) or not 6<=year<=12:raise SafeError("Invalid series year")
+    name=f"Year {year} Real-Life Maths";root="https://api.pinterest.com/v5/";bookmark=None
+    while True:
+        params={"page_size":100}
+        if bookmark:params["bookmark"]=bookmark
+        res=request("GET",root+"boards",token,params=params)
+        for row in res.get("items",[]):
+            if row.get("name")==name and row.get("privacy","PUBLIC")=="PUBLIC":return ident(row.get("id"))
+        bookmark=res.get("bookmark")
+        if not bookmark:break
+    res=request("POST",root+"boards",token,json={"name":name,"description":f"Original real-life mathematics for Year {year}.","privacy":"PUBLIC"})
+    return ident(res.get("id"))
+
 def pinterest(env,p,m,cover_data,request=http,sleep=time.sleep):
-    token,board=required(env,"PINTEREST_ACCESS_TOKEN","PINTEREST_BOARD_ID");ident(board)
+    token,=required(env,"PINTEREST_ACCESS_TOKEN")
+    if m.get("series_year"):board=pinterest_board(env,m["series_year"],request=request)
+    else:board,=required(env,"PINTEREST_BOARD_ID");ident(board)
     from requests_toolbelt.multipart.encoder import MultipartEncoder
     root="https://api.pinterest.com/v5/"
     obj=request("POST",root+"media",token,json={"media_type":"video"})
@@ -213,10 +260,10 @@ def run(root,o,env,lock=reserve,publishers=None):
     for plat in o["platforms"]:
         try:
             if publishers is not None: auth[plat]=True
-            elif plat=="youtube":auth[plat]=youtube_client(env)
+            elif plat=="youtube":auth[plat]=youtube_client(env,route=o.get("route_series") is True and any((row.get("social") or {}).get("series")=="Real-Life Mathematics" for row,_ in chosen))
             elif plat=="facebook":required(env,"META_PAGE_ACCESS_TOKEN","FACEBOOK_PAGE_ID");auth[plat]=True
             elif plat=="instagram":required(env,"META_PAGE_ACCESS_TOKEN","INSTAGRAM_USER_ID");auth[plat]=True
-            elif plat=="pinterest":required(env,"PINTEREST_ACCESS_TOKEN","PINTEREST_BOARD_ID");auth[plat]=True
+            elif plat=="pinterest":required(env,"PINTEREST_ACCESS_TOKEN");auth[plat]=True
         except Exception as e:
             rows.append({"platform":plat,"status":"not_configured","detail":str(e) if isinstance(e,SafeError) else type(e).__name__})
     selected=chosen[o.get("start",1)-1:o.get("start",1)-1+o["limit"]]
@@ -242,6 +289,7 @@ def run(root,o,env,lock=reserve,publishers=None):
                         elif plat=="instagram":status=instagram(env,send,m)
                         else:status=pinterest(env,send,m,thumb)
                         entry["status"]=status
+                        if status=="accepted_needs_playlist":entry["detail"]="Video accepted; playlist assignment failed. Find the existing upload in YouTube Studio and add it; do not re-upload."
             except Exception as e:
                 # Provider exceptions may echo tokens or URLs: only safe local labels printed.
                 entry["detail"]=str(e) if isinstance(e,SafeError) else type(e).__name__+"; check provider dashboard before retry"

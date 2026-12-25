@@ -80,6 +80,29 @@ def describe(path:Path,scene:str):
     demo_q=clean(demo.get("question"),180)
     examples=lesson.get("examples") if isinstance(lesson.get("examples"),list) else []
     checks=[clean(learning.get("q1"),160),clean(learning.get("q2"),160)]
+    # Separate unbranded series; original course descriptions remain unchanged.
+    neutral=lesson.get("series")=="Real-Life Mathematics" and grade in range(6,13)
+    if neutral:
+        tier=clean(lesson.get("tier"),70)
+        lesson_id=clean(lesson.get("lesson_id"),20)
+        if not re.fullmatch(r"Y(?:06|07|08|09|10|11|12)-[0-9]{3}",lesson_id):lesson_id=""
+        title=(name+" | Year "+str(grade)+" Real-Life Maths")[:100].rstrip()
+        lead=f"Learn {name} through practical, everyday mathematics. Year {grade} — {tier}."
+        desc=[lead]
+        if concept:desc.append(concept)
+        if demo_q:desc.append("Worked real-life problem: "+demo_q)
+        if checks[0]:desc.append("Try it yourself: "+checks[0])
+        desc.append("Follow the worked reasoning, pause to practise, and compare your answer.")
+        tier_tags=["GCSEMaths"] if tier.startswith("GCSE") and "Extension" not in tier else (["PostGCSE","ALevelMaths"] if grade==12 else ["MathsPreparation"])
+        h=["RealLifeMaths","MathsEducation","Year"+str(grade)+"Maths"]+tier_tags
+        tags=[name,unit,"real life maths","mathematics","maths practice",f"year {grade} maths",tier]
+        for pattern,terms,hashtags_ in TOPICS:
+            if re.search(pattern,name+" "+unit,re.I):tags+=terms;h+=hashtags_
+        tags=uniq(tags+words(name),22)
+        while len(", ".join(tags))>470:tags.pop()
+        hashtags=" ".join("#"+re.sub(r"[^A-Za-z0-9]","",x) for x in uniq(h,8))
+        caption=((hook+" ") if hook else "")+(concept or "Practise "+name+".")+" "+hashtags
+        return {"title":title,"lesson_title":name,"grade":grade,"unit":unit,"tier":tier,"series":"Real-Life Mathematics","lesson_id":lesson_id,"route_key":f"Y{grade:02}","description":"\n\n".join(desc)+"\n\n"+hashtags,"caption":caption[:750],"hashtags":hashtags,"tags":", ".join(tags),"source_method":"LESSON literal","needs_review":False,"language":"en"}
     title=name+(" | Year "+str(grade)+" Maths" if grade else " | Maths")+" | QuestNest"
     title=title[:100].rstrip()
     lead=(f"This Year {grade} maths lesson from QuestNest explores {name}." if grade else f"Explore {name} in this QuestNest maths lesson.")
@@ -115,7 +138,7 @@ def social_rows(rows):
     for row in rows:
         if not isinstance(row.get("social"),dict):continue
         # Copy only known fields; keep untrusted artifact text as text.
-        data={k:row["social"].get(k) for k in ("title","lesson_title","grade","unit","description","caption","hashtags","tags","source_method","needs_review","language")}
+        data={k:row["social"].get(k) for k in ("title","lesson_title","grade","unit","tier","series","lesson_id","route_key","description","caption","hashtags","tags","source_method","needs_review","language")}
         for k,v in list(data.items()):
             if isinstance(v,str):data[k]=v[:6000]
             elif not isinstance(v,(bool,int,type(None))):data[k]=None
@@ -123,12 +146,14 @@ def social_rows(rows):
                     status=str(row.get("status",""))[:40],file=str(row.get("file",""))[:300],
                     narration=str(row.get("narration",""))[:40],lesson_number=row.get("lesson_number") if isinstance(row.get("lesson_number"),int) else None)
         data["preview"]=data["narration"] in {"quick","silent"}
+        try:data["orientation"]="mobile" if int(row.get("height",0))>int(row.get("width",0)) else "landscape"
+        except (ValueError,TypeError):data["orientation"]=""
         result.append(data)
     return result
 def write_social(output,rows):
     records=social_rows(rows)
     (output/"social_metadata.json").write_text(json.dumps(records,ensure_ascii=False,indent=2),encoding="utf-8")
-    columns=["title","description","caption","hashtags","tags","grade","unit","source","scene","status","file","narration","source_method","needs_review"]
+    columns=["title","description","caption","hashtags","tags","grade","unit","tier","series","lesson_id","route_key","orientation","source","scene","status","file","narration","source_method","needs_review"]
     with (output/"social_metadata.csv").open("w",encoding="utf-8-sig",newline="") as f:
         w=csv.DictWriter(f,fieldnames=columns,extrasaction="ignore");w.writeheader();w.writerows([{k:(chr(39)+v if isinstance(v,str) and v.startswith(("=","+","-","@")) else v) for k,v in r.items()} for r in records])
     cards=[]
@@ -138,5 +163,5 @@ def write_social(output,rows):
             fields.append(f'<label>{label}<textarea readonly rows="{5 if key=="description" else 2}">{html.escape(str(rec.get(key) or ""))}</textarea></label><button type="button">Copy</button>')
         warning=" • PREVIEW / silent" if rec["preview"] else ""
         cards.append("<article><h2>"+html.escape(str(rec["title"]))+"</h2><p>"+html.escape(rec["status"]+warning)+"</p>"+"".join(fields)+"</article>")
-    (output/"social_metadata.html").write_text("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QuestNest publishing copy</title><style>body{font:15px system-ui;background:#101c2b;color:#e7edf7;max-width:1000px;margin:auto;padding:24px}article{background:#192b40;padding:18px;margin:16px 0;border-radius:12px}textarea{display:block;width:100%;box-sizing:border-box;background:#101c2b;color:white;padding:8px;border:1px solid #61758c;border-radius:6px}button{padding:6px 10px;margin:7px 0 15px;background:#71edcc;border:0;border-radius:5px}label{display:block;font-weight:650}p{color:#a3b3c8}</style><h1>QuestNest publishing copy</h1><p>Generated from the full source script. Review before publishing, especially for previews and fallback titles.</p><div id="status" role="status"></div>"""+ "".join(cards)+"""<script>document.addEventListener('click',async e=>{if(e.target.tagName!=='BUTTON')return;const t=e.target.previousElementSibling.querySelector('textarea');try{await navigator.clipboard.writeText(t.value);e.target.textContent='Copied'}catch{t.focus();t.select();e.target.textContent='Selected — Ctrl+C'}})</script></html>""",encoding="utf-8")
+    (output/"social_metadata.html").write_text("""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lesson publishing copy</title><style>body{font:15px system-ui;background:#101c2b;color:#e7edf7;max-width:1000px;margin:auto;padding:24px}article{background:#192b40;padding:18px;margin:16px 0;border-radius:12px}textarea{display:block;width:100%;box-sizing:border-box;background:#101c2b;color:white;padding:8px;border:1px solid #61758c;border-radius:6px}button{padding:6px 10px;margin:7px 0 15px;background:#71edcc;border:0;border-radius:5px}label{display:block;font-weight:650}p{color:#a3b3c8}</style><h1>Lesson publishing copy</h1><p>Generated from the full source script. Review before publishing, especially for previews and fallback titles.</p><div id="status" role="status"></div>"""+ "".join(cards)+"""<script>document.addEventListener('click',async e=>{if(e.target.tagName!=='BUTTON')return;const t=e.target.previousElementSibling.querySelector('textarea');try{await navigator.clipboard.writeText(t.value);e.target.textContent='Copied'}catch{t.focus();t.select();e.target.textContent='Selected — Ctrl+C'}})</script></html>""",encoding="utf-8")
     return records
