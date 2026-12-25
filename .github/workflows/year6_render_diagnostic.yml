@@ -65,6 +65,24 @@ jobs:
                   content+="\n"+(root/rel).read_text(errors="replace")[-20000:]
               found=[name for name,expression in rules if re.search(expression,content,re.I)]
               groups[found[0] if found else "unclassified"].append(item)
+          provenance=collections.Counter()
+          for row in report.get("results",[]):
+              if row.get("status")!="failed":continue
+              rel=Path(row.get("log",""))
+              if len(rel.parts)!=2 or rel.parts[0]!="logs" or not (root/rel).is_file():continue
+              lines=(root/rel).read_text(errors="replace").splitlines()
+              hits=[i for i,line in enumerate(lines) if re.search(r"\b403\b|Forbidden",line,re.I)]
+              for i in hits:
+                  window="\n".join(lines[max(0,i-20):i+3])
+                  labels=[]
+                  for name,pattern in [("edge_tts",r"edge[_-]tts|speech\.platform\.bing\.com"),("voice_generation",r"voiceover|narration|synthesi[sz]|_tts|text.to.speech"),("websocket",r"websocket|ws_connect|handshake|aiohttp"),("http_download",r"requests\.exceptions|HTTPError|urllib\.error"),("manim",r"manim"),("ffmpeg",r"ffmpeg"),("image_asset",r"asset|image|\.jpg"),("tex",r"latex|texlive|dvisvgm")]:
+                      if re.search(pattern,window,re.I):labels.append(name)
+                  if labels:
+                      provenance[",".join(labels)]+=1
+                      break
+              else:
+                  provenance["no_context_labels"]+=1
+          print("403_SOURCE_CONTEXT",json.dumps(provenance))
           for name,items in sorted(groups.items(),key=lambda i:-len(i[1])):
               print("FAILURE_GROUP",name,len(items),"lessons",",".join(items))
           social=json.loads(Path("social/social_delivery.json").read_text())
