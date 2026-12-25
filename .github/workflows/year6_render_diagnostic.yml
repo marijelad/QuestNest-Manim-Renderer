@@ -1,0 +1,78 @@
+name: Year 6 Render Failure Diagnostics
+run-name: "Read-only diagnostic of completed Year 6 batch"
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/year6_render_diagnostic.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    if: github.repository == 'marijelad/QuestNest-Manim-Renderer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: questnest-shard-0
+          run-id: 51805142514
+          github-token: ${{ github.token }}
+          path: shard
+      - uses: actions/download-artifact@v4
+        with:
+          name: QuestNest-Social-Report
+          run-id: 51805142514
+          github-token: ${{ github.token }}
+          path: social
+      - name: Classify failures without exposing raw provider logs
+        run: |
+          python3 - <<'PY'
+          import json, re, collections
+          from pathlib import Path
+          root=Path("shard")
+          report=json.loads((root/"report.json").read_text())
+          print("COUNTS",json.dumps(report.get("counts",{})))
+          rules=[
+             ("tts_no_audio",r"NoAudioReceived|No audio was received"),
+             ("tts_websocket",r"WSServerHandshakeError|WebSocket.*(?:failed|error)|websocket.*(?:failed|error)"),
+             ("tts_rate_limit",r"Too Many Requests|\b429\b"),
+             ("tts_ssl",r"SSLCertVerificationError|CERTIFICATE_VERIFY_FAILED"),
+             ("network_connection",r"ClientConnectorError|ConnectionResetError|ServerDisconnectedError|ClientOSError|Connection refused"),
+             ("forbidden",r"\b403\b|Forbidden"),
+             ("timeout",r"TimeoutError|timed out|timeout exceeded"),
+             ("ffmpeg",r"ffmpeg.*(?:error|failed)|BrokenPipeError"),
+             ("latex",r"LaTeX Error|latex error|dvisvgm error"),
+             ("font",r"Font.*not found|font.*not found"),
+             ("asset_missing",r"FileNotFoundError|No such file or directory"),
+             ("type_error",r"TypeError"),
+             ("attribute_error",r"AttributeError"),
+             ("value_error",r"ValueError"),
+             ("index_error",r"IndexError"),
+             ("name_error",r"NameError"),
+             ("runtime_error",r"RuntimeError"),
+             ("assertion_error",r"AssertionError"),
+             ("audio_missing",r"audio stream|audio_streams|voiceover.*(?:failed|error)")
+          ]
+          groups=collections.defaultdict(list)
+          for row in report.get("results",[]):
+              if row.get("status")!="failed":continue
+              item=str(row.get("lesson_number","?"))
+              rel=Path(row.get("log",""))
+              content=str(row.get("error",""))
+              if len(rel.parts)==2 and rel.parts[0]=="logs" and rel.suffix==".log" and (root/rel).is_file() and not (root/rel).is_symlink():
+                  content+="\n"+(root/rel).read_text(errors="replace")[-20000:]
+              found=[name for name,expression in rules if re.search(expression,content,re.I)]
+              groups[found[0] if found else "unclassified"].append(item)
+          for name,items in sorted(groups.items(),key=lambda i:-len(i[1])):
+              print("FAILURE_GROUP",name,len(items),"lessons",",".join(items))
+          social=json.loads(Path("social/social_delivery.json").read_text())
+          for row in social.get("results",[]):
+              if row.get("platform")=="facebook":
+                  detail=str(row.get("detail",""))
+                  # Only allow safe, fixed local labels and numeric provider codes.
+                  m=re.search(r"Provider HTTP \d{3}(?:; code=\d+)?(?:; error_subcode=\d+)?",detail)
+                  print("FACEBOOK_STATUS",row.get("status"),m.group(0) if m else ("duplicate_reserved" if row.get("status")=="blocked_duplicate" else "other_failure"))
+          if social.get("error"):print("FACEBOOK_REPORT_ERROR_PRESENT")
+          PY
