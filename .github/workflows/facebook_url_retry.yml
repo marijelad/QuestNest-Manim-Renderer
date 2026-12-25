@@ -1,0 +1,98 @@
+name: Facebook Existing MP4 URL Retry
+run-name: "Facebook | approved URL retry once"
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/facebook_url_retry.yml'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: questnest-manual-facebook-upload
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'marijelad/QuestNest-Manim-Renderer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install publishing client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qn-fb"
+          "$RUNNER_TEMP/qn-fb/bin/python" -m pip install 'requests>=2.32,<3'
+      - name: Verify exact public MP4 URL
+        run: |
+          "$RUNNER_TEMP/qn-fb/bin/python" - <<'PY'
+          import hashlib, os, re, requests
+          repo=os.environ["GITHUB_REPOSITORY"]
+          sha=os.environ["GITHUB_SHA"]
+          assert repo=="marijelad/QuestNest-Manim-Renderer" and re.fullmatch(r"[a-f0-9]{40}",sha)
+          url="https://raw.githubusercontent.com/"+repo+"/"+sha+"/manual-facebook-input/Unit_Rates_Year6.mp4"
+          r=requests.get(url,timeout=(20,60),allow_redirects=False)
+          assert r.status_code==200 and len(r.content)==1723008
+          assert hashlib.sha256(r.content).hexdigest()=="e99c84cf97d9a3c8233a21882d3ed86936f89a2551430c8ce9d5b14f42dd18a7"
+          print("Unauthenticated MP4 URL verified.")
+          PY
+      - name: Confirm no matching video and submit URL once
+        env:
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.META_PAGE_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          QN_SOCIAL_GH_TOKEN: ${{ github.token }}
+        run: |
+          "$RUNNER_TEMP/qn-fb/bin/python" - <<'PY'
+          import json,os,re,time
+          from pathlib import Path
+          import social_publish as s
+          sha="e99c84cf97d9a3c8233a21882d3ed86936f89a2551430c8ce9d5b14f42dd18a7"
+          cfg=json.loads(Path("manual_facebook_request.json").read_text())
+          assert cfg.get("confirmed") is True and cfg.get("sha256")==sha and cfg.get("title")=="Unit Rates in Real Life | Year 6 Maths"
+          repo=os.environ["GITHUB_REPOSITORY"]
+          commit=os.environ["GITHUB_SHA"]
+          assert repo=="marijelad/QuestNest-Manim-Renderer" and re.fullmatch(r"[a-f0-9]{40}",commit)
+          url="https://raw.githubusercontent.com/"+repo+"/"+commit+"/manual-facebook-input/Unit_Rates_Year6.mp4"
+          try:
+              token,page=s.required(os.environ,"META_PAGE_ACCESS_TOKEN","FACEBOOK_PAGE_ID")
+              s.ident(page)
+              root="https://graph.facebook.com/"+s.META_VERSION+"/"
+              me=s.http("GET",root+"me",token,params={"fields":"id"})
+              if str(me.get("id"))!=page:raise s.SafeError("Page identity mismatch")
+              videos=s.http("GET",root+page+"/videos",token,params={"fields":"title,description,created_time","limit":50})
+              if not isinstance(videos.get("data"),list):raise s.SafeError("Could not verify previous video absence")
+              phrase=cfg["description"].split("\n",1)[0]
+              if any(v.get("title")==cfg["title"] or phrase in str(v.get("description","")) for v in videos["data"] if isinstance(v,dict)):
+                  raise s.SafeError("Matching video already exists; do not retry")
+              # The owner confirmed the earlier HTTP 400 upload is not visible. A separate
+              # permanent reservation allows exactly one URL-method retry; the old lock remains.
+              if not s.reserve(os.environ,"facebook-url-retry",sha):
+                  raise s.SafeError("URL retry already reserved; no further submission")
+              print("Page identity and latest videos verified. Submitting one URL upload.")
+              response=s.http("POST",root+page+"/videos",token,data={"file_url":url,"title":cfg["title"],"description":cfg["description"],"published":"true"})
+              vid=s.ident(response.get("id",""))
+              print("RESULT: FACEBOOK_UPLOAD_ACCEPTED")
+              # Poll only the returned public video; never print its identifier or the raw body.
+              for i in range(6):
+                  try:
+                      result=s.http("GET",root+vid,token,params={"fields":"status"})
+                      status=result.get("status",{})
+                      if isinstance(status,dict):
+                          value=status.get("video_status","")
+                          if isinstance(value,str) and re.fullmatch(r"[a-zA-Z_]{1,40}",value):print("Video status:",value)
+                          phase=status.get("publishing_phase",{})
+                          if isinstance(phase,dict):
+                              stage=phase.get("status","")
+                              if isinstance(stage,str) and re.fullmatch(r"[a-zA-Z_]{1,40}",stage):print("Publishing phase:",stage)
+                              if stage.lower() in ("complete","completed","published"):break
+                          if value.lower() in ("ready","error","expired","upload_failed"):break
+                  except Exception:
+                      print("Publication processing status unavailable; upload receipt was accepted.")
+                      break
+                  if i<5:time.sleep(10)
+          except Exception as e:
+              print("RESULT: FACEBOOK_URL_UPLOAD_NOT_ACCEPTED")
+              print("Sanitized error:",str(e) if isinstance(e,s.SafeError) else type(e).__name__)
+              raise SystemExit(1)
+          PY
